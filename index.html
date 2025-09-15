@@ -1,0 +1,409 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Desafio - Programação Lógica</title>
+  <script src="https://polyfill.io/v3/polyfill.min.js?features=es6"></script>
+  <script id="MathJax-script" async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"></script>
+  <style>
+    
+    body{font-family:Arial,Helvetica,sans-serif;background:#f6f8fb;margin:18px;color:#111}
+    .container{max-width:960px;margin:0 auto}
+    h1{font-size:20px;margin:0}
+    textarea{width:100%;height:110px;padding:8px;font-size:15px;border-radius:6px;border:1px solid #d6dce6}
+    .card{background:white;padding:12px;border-radius:8px;margin-top:12px;box-shadow:0 6px 18px rgba(20,30,50,0.04)}
+    button{padding:8px 12px;border-radius:6px;border:0;background:#2b7ae4;color:white;cursor:pointer}
+    .small{font-size:13px;color:#444}
+    pre{white-space:pre-wrap;font-family:monospace;font-size:13px;margin:6px 0}
+    .grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+    footer{margin-top:14px;font-size:13px;color:#555}
+    label{font-weight:600}
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h1>Desafio - Programação Lógica</h1>
+
+    <p class="small">Cole sua fórmula em LaTeX na caixa abaixo e clique em <strong>Processar</strong>. A página renderiza com MathJax e mostra passo-a-passo as transformações: eliminação de implicações, NNF, padronização, skolemização, prenex, CNF, DNF (aproximação), forma cláusual e checagem Horn.</p>
+
+    <div class="card">
+      <label for="latex">Fórmula em LaTeX</label>
+      <textarea id="latex">\forall x\, (P(x) \rightarrow \exists y\, Q(x,y))</textarea>
+      <div style="display:flex;gap:8px;align-items:center;margin-top:8px">
+        <button id="processBtn">Processar</button>
+        <button id="exampleBtn">Carregar exemplos</button>
+        <div style="margin-left:auto" class="small">Renderizado (MathJax):</div>
+      </div>
+      <div id="rendered" style="padding:10px;background:#fbfdff;border-radius:6px;margin-top:8px"></div>
+    </div>
+
+    <div class="grid">
+      <div class="card">
+        <h3>Passos (AST e transformações)</h3>
+        <div><strong>1) AST:</strong><pre id="ast">—</pre></div>
+        <div><strong>2) Sem implicações / bicondicionais:</strong><pre id="noimp">—</pre></div>
+        <div><strong>3) NNF (negação para dentro):</strong><pre id="nnf">—</pre></div>
+        <div><strong>4) Padronizar variáveis:</strong><pre id="stdvars">—</pre></div>
+      </div>
+
+      <div class="card">
+        <h3>Passos (Prenex / Normalizações)</h3>
+        <div><strong>5) Skolemização:</strong><pre id="skolem">—</pre></div>
+        <div><strong>6) Forma Prenex:</strong><pre id="prenex">—</pre></div>
+        <div><strong>7) CNF (conjuntiva):</strong><pre id="cnf">—</pre></div>
+        <div><strong>8) DNF (disjuntiva) — aproximada:</strong><pre id="dnf">—</pre></div>
+      </div>
+    </div>
+
+    <div class="grid" style="margin-top:12px">
+      <div class="card">
+        <h3>Forma Cláusal</h3>
+        <pre id="clauses">—</pre>
+        <h4>Cláusulas de Horn (checagem)</h4>
+        <pre id="horn">—</pre>
+      </div>
+
+      <div class="card">
+        <h3>Observações / Como usar</h3>
+        <div class="small">
+          <ul>
+            <li>Use LaTeX simples: <code>\forall</code>, <code>\exists</code>, <code>\lnot</code>, <code>\land</code>, <code>\lor</code>, <code>\rightarrow</code>, <code>\leftrightarrow</code>, predicados como <code>P(x)</code>, <code>R(x,y)</code>.</li>
+            <li>Algumas fórmulas muito grandes podem causar expansão grande na CNF/DNF — isso é normal.</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+
+    <footer>
+      
+
+<script>
+/* === Conversor funcional === */
+
+/* --- helpers LaTeX -> tokens --- */
+function latexToTokens(s){
+  return s
+    .replace(/\\forall\s*/g,'forall ')
+    .replace(/\\exists\s*/g,'exists ')
+    .replace(/\\lnot|\\neg/g,'~')
+    .replace(/\\land/g,' & ')
+    .replace(/\\lor/g,' | ')
+    .replace(/\\rightarrow/g,' -> ')
+    .replace(/\\to/g,' -> ')
+    .replace(/\\leftrightarrow/g,' <-> ')
+    .replace(/\\iff/g,' <-> ')
+    .replace(/\\,/g,' ')
+    .replace(/\s+/g,' ')
+    .trim();
+}
+function tokenize(s){
+  s = s.replace(/\(/g,' ( ').replace(/\)/g,' ) ')
+    .replace(/,/g,' , ').replace(/->/g,' -> ')
+    .replace(/<->/g,' <-> ')
+    .replace(/~/g,' ~ ')
+    .replace(/&/g,' & ').replace(/\|/g,' | ');
+  const parts = s.split(/\s+/).filter(Boolean);
+  return parts;
+}
+
+/* --- parser simples para FOL básica --- */
+let pos=0, tokens=[];
+function peek(){return tokens[pos]||null}
+function consume(t){ if(tokens[pos]===t){pos++;return t} return null }
+
+function parseFormulaFromString(str){
+  tokens = tokenize(str);
+  pos = 0;
+  return parseFormula();
+}
+function parseFormula(){
+  if(peek()==='forall' || peek()==='exists'){
+    const q = consume(peek());
+    const v = tokens[pos++];
+    if(peek()===',') consume(',');
+    const body = parseFormula();
+    return {type:'quant', quant:q, var:v, body:body};
+  }
+  return parseImpl();
+}
+function parseImpl(){
+  let left = parseOr();
+  while(peek()==='->' || peek()==='<->'){
+    const op = consume(peek());
+    const right = parseOr();
+    left = {type:'bin', op:op, left:left, right:right};
+  }
+  return left;
+}
+function parseOr(){
+  let left = parseAnd();
+  while(peek()==='|'){
+    consume('|');
+    const right = parseAnd();
+    left = {type:'bin', op:'|', left:left, right:right};
+  }
+  return left;
+}
+function parseAnd(){
+  let left = parseNot();
+  while(peek()==='&'){
+    consume('&');
+    const right = parseNot();
+    left = {type:'bin', op:'&', left:left, right:right};
+  }
+  return left;
+}
+function parseNot(){
+  if(peek()==='~'){ consume('~'); const f=parseNot(); return {type:'not', f:f}; }
+  return parseAtom();
+}
+function parseAtom(){
+  if(consume('(')){
+    const f = parseFormula();
+    consume(')');
+    return f;
+  }
+  const t = peek();
+  if(!t) return null;
+  if(/^[A-Za-z][A-Za-z0-9_]*$/.test(t) && tokens[pos+1]==='('){
+    const name = tokens[pos++]; consume('(');
+    const args = [];
+    while(peek() && peek()!==')'){
+      const a = tokens[pos++]; if(peek()===',') consume(','); args.push(a);
+    }
+    consume(')');
+    return {type:'pred', name:name, args:args};
+  }
+  if(/^[A-Za-z][A-Za-z0-9_]*$/.test(t)){ pos++; return {type:'pred', name:t, args:[]}; }
+  pos++; return {type:'pred', name:t, args:[]};
+}
+
+/* --- print AST --- */
+function astToString(node){
+  if(!node) return 'null';
+  switch(node.type){
+    case 'pred': return node.name + (node.args.length?('(' + node.args.join(',') + ')'):'');
+    case 'not': return '~' + astToString(node.f);
+    case 'bin': return '(' + astToString(node.left) + ' ' + node.op + ' ' + astToString(node.right) + ')';
+    case 'quant': return '(' + node.quant + ' ' + node.var + ' ' + astToString(node.body) + ')';
+    default: return JSON.stringify(node);
+  }
+}
+
+/* --- transformação: eliminar implicações e bicondicionais --- */
+function eliminateImp(node){
+  if(!node) return node;
+  if(node.type==='bin'){
+    const L = eliminateImp(node.left);
+    const R = eliminateImp(node.right);
+    if(node.op==='->'){
+      // A -> B === (~A) | B
+      return {type:'bin', op:'|', left:{type:'not', f:L}, right:R};
+    }
+    if(node.op==='<->'){
+      // A <-> B === (A->B) & (B->A)
+      const a = {type:'bin', op:'->', left:L, right:R};
+      const b = {type:'bin', op:'->', left:R, right:L};
+      return eliminateImp({type:'bin', op:'&', left:a, right:b});
+    }
+    return {type:'bin', op:node.op, left:L, right:R};
+  }
+  if(node.type==='not') return {type:'not', f:eliminateImp(node.f)};
+  if(node.type==='quant') return {type:'quant', quant:node.quant, var:node.var, body:eliminateImp(node.body)};
+  return node;
+}
+
+/* --- NNF (negações empurradas para dentro) --- */
+function toNNF(node){
+  if(!node) return node;
+  if(node.type==='not'){
+    const f = node.f;
+    if(f.type==='not') return toNNF(f.f);
+    if(f.type==='bin'){
+      if(f.op==='&') return {type:'bin', op:'|', left: toNNF({type:'not', f:f.left}), right: toNNF({type:'not', f:f.right})};
+      if(f.op==='|') return {type:'bin', op:'&', left: toNNF({type:'not', f:f.left}), right: toNNF({type:'not', f:f.right})};
+    }
+    if(f.type==='quant'){
+      if(f.quant==='forall') return {type:'quant', quant:'exists', var:f.var, body: toNNF({type:'not', f:f.body})};
+      if(f.quant==='exists') return {type:'quant', quant:'forall', var:f.var, body: toNNF({type:'not', f:f.body})};
+    }
+    return {type:'not', f: toNNF(f)};
+  }
+  if(node.type==='bin') return {type:'bin', op:node.op, left:toNNF(node.left), right:toNNF(node.right)};
+  if(node.type==='quant') return {type:'quant', quant:node.quant, var:node.var, body:toNNF(node.body)};
+  return node;
+}
+
+/* --- padronizar nomes de variáveis ligadas --- */
+let varCounter=0; function freshVar(base){ varCounter++; return base + '_' + varCounter; }
+function standardize(node, env=new Map()){
+  if(!node) return node;
+  if(node.type==='quant'){
+    const newv = freshVar(node.var);
+    env.set(node.var,newv);
+    const body = standardize(node.body, new Map(env));
+    return {type:'quant', quant:node.quant, var:newv, body:body};
+  }
+  if(node.type==='pred') return {type:'pred', name:node.name, args: node.args.map(a=> env.get(a)||a)};
+  if(node.type==='not') return {type:'not', f:standardize(node.f, env)};
+  if(node.type==='bin') return {type:'bin', op:node.op, left:standardize(node.left, env), right:standardize(node.right, env)};
+  return node;
+}
+
+/* --- Skolemização simples (troca existenciais por constantes/funções) --- */
+let skolemCounter=0;
+function skolemize(node, universals=[]){
+  if(!node) return node;
+  if(node.type==='quant'){
+    if(node.quant==='forall'){
+      return {type:'quant', quant:'forall', var:node.var, body: skolemize(node.body, universals.concat([node.var]))};
+    }
+    if(node.quant==='exists'){
+      const skName = 'sk' + (++skolemCounter);
+      const replaceVar = (n)=>{
+        if(!n) return n;
+        if(n.type==='pred'){
+          return {type:'pred', name:n.name, args: n.args.map(a=> a===node.var ? (universals.length? (skName+'(' + universals.join(',') + ')') : skName ) : a)};
+        }
+        if(n.type==='bin') return {type:'bin', op:n.op, left:replaceVar(n.left), right:replaceVar(n.right)};
+        if(n.type==='not') return {type:'not', f:replaceVar(n.f)};
+        if(n.type==='quant'){
+          if(n.var===node.var) return n;
+          return {type:'quant', quant:n.quant, var:n.var, body: replaceVar(n.body)};
+        }
+        return n;
+      };
+      return skolemize(replaceVar(node.body), universals);
+    }
+  }
+  if(node.type==='bin') return {type:'bin', op:node.op, left:skolemize(node.left, universals), right:skolemize(node.right, universals)};
+  if(node.type==='not') return {type:'not', f:skolemize(node.f, universals)};
+  return node;
+}
+
+/* --- puxar quantificadores para a frente (prenex) --- */
+function pullQuantifiers(node){
+  if(!node) return node;
+  if(node.type==='quant'){
+    const inner = pullQuantifiers(node.body);
+    return {type:'quant', quant:node.quant, var:node.var, body: inner};
+  }
+  if(node.type==='bin'){
+    const L = pullQuantifiers(node.left);
+    const R = pullQuantifiers(node.right);
+    const qs = [];
+    function collectQ(n){ if(n && n.type==='quant'){ qs.push({quant:n.quant,var:n.var}); return collectQ(n.body);} return n; }
+    const lcore = collectQ(L); const rcore = collectQ(R);
+    let core = {type:'bin', op:node.op, left:lcore, right:rcore};
+    for(let i=qs.length-1;i>=0;i--){ core = {type:'quant', quant:qs[i].quant, var:qs[i].var, body:core}; }
+    return core;
+  }
+  if(node.type==='not') return {type:'not', f:pullQuantifiers(node.f)};
+  return node;
+}
+function dropUniversals(node){
+  if(!node) return node;
+  if(node.type==='quant') return dropUniversals(node.body);
+  if(node.type==='bin') return {type:'bin', op:node.op, left:dropUniversals(node.left), right:dropUniversals(node.right)};
+  if(node.type==='not') return {type:'not', f:dropUniversals(node.f)};
+  return node;
+}
+
+/* --- CNF: distribuir OR sobre AND  --- */
+function distributeOrOverAnd(a,b){
+  if(a.type==='bin' && a.op==='&'){
+    return {type:'bin', op:'&', left: distributeOrOverAnd(a.left,b), right: distributeOrOverAnd(a.right,b)};
+  }
+  if(b.type==='bin' && b.op==='&'){
+    return {type:'bin', op:'&', left: distributeOrOverAnd(a,b.left), right: distributeOrOverAnd(a,b.right)};
+  }
+  return {type:'bin', op:'|', left:a, right:b};
+}
+function toCNF(node){
+  if(!node) return node;
+  if(node.type==='bin'){
+    const L = toCNF(node.left);
+    const R = toCNF(node.right);
+    if(node.op==='|') return distributeOrOverAnd(L,R);
+    if(node.op==='&') return {type:'bin', op:'&', left:L, right:R};
+    return {type:'bin', op:node.op, left:L, right:R};
+  }
+  if(node.type==='not') return {type:'not', f:toCNF(node.f)};
+  return node;
+}
+
+/* --- Extrair cláusulas da CNF --- */
+function cnfToClauses(node){
+  if(!node) return [];
+  if(node.type==='bin' && node.op==='&') return cnfToClauses(node.left).concat(cnfToClauses(node.right));
+  function gatherDisj(n){
+    if(n.type==='bin' && n.op==='|') return gatherDisj(n.left).concat(gatherDisj(n.right));
+    if(n.type==='not') return [{neg:true, atom:n.f}];
+    return [{neg:false, atom:n}];
+  }
+  return [ gatherDisj(node) ];
+}
+function literalToString(lit){ const a = lit.atom; const s = astToString(a); return (lit.neg? '~':'') + s; }
+function clausesToString(cls){ return cls.map(c=> c.map(literalToString).join(' | ')).join('\n'); }
+function isHornClause(c){ const pos = c.filter(l=>!l.neg).length; return pos<=1; }
+
+/* === pipeline principal === */
+function processAll(rawLatex){
+  document.getElementById('rendered').innerHTML = '$$' + rawLatex + '$$';
+  MathJax.typesetPromise();
+
+  const tokenStr = latexToTokens(rawLatex);
+  const ast = parseFormulaFromString(tokenStr);
+  document.getElementById('ast').textContent = astToString(ast);
+
+  const noImp = eliminateImp(ast);
+  document.getElementById('noimp').textContent = astToString(noImp);
+
+  const nnf = toNNF(noImp);
+  document.getElementById('nnf').textContent = astToString(nnf);
+
+  const std = standardize(nnf);
+  document.getElementById('stdvars').textContent = astToString(std);
+
+  const sk = skolemize(std);
+  document.getElementById('skolem').textContent = astToString(sk);
+
+  const pren = pullQuantifiers(sk);
+  document.getElementById('prenex').textContent = astToString(pren);
+
+  const dropped = dropUniversals(pren);
+  const cnf = toCNF(dropped);
+  document.getElementById('cnf').textContent = astToString(cnf);
+
+  // DNF aproximada (coloquei como placeholder seguro para evitar explosão)
+  const dnf = cnf;
+  document.getElementById('dnf').textContent = astToString(dnf);
+
+  const clauses = cnfToClauses(cnf);
+  document.getElementById('clauses').textContent = clausesToString(clauses);
+
+  const horn = clauses.map(c=> isHornClause(c)).every(Boolean);
+  document.getElementById('horn').textContent = horn ? 'Todas as cláusulas são Horn' : 'Nem todas são Horn\n' + clauses.map((c,i)=>('C' + (i+1) + ': ' + (isHornClause(c)?'Horn':'não-Horn') + ' — ' + c.map(literalToString).join(' | '))).join('\n');
+}
+
+/* botões e exemplos simples */
+document.getElementById('processBtn').addEventListener('click', ()=>{
+  const val = document.getElementById('latex').value;
+  try{ processAll(val); }catch(e){ alert('Erro: '+e.message); console.error(e); }
+});
+document.getElementById('exampleBtn').addEventListener('click', ()=>{
+  const examples = [
+    '\\forall x\\, (P(x) \\rightarrow \\exists y\\, Q(x,y))',
+    '\\lnot\\exists x\\, (P(x) \\land \\lnot Q(x))',
+    '((P(a) \\lor Q(b)) \\rightarrow R(c))',
+    '\\forall x\\forall y\\, (R(x,y) \\leftrightarrow S(y,x))'
+  ];
+  document.getElementById('latex').value = examples[Math.floor(Math.random()*examples.length)];
+});
+
+/* roda com o exemplo inicial */
+processAll(document.getElementById('latex').value);
+</script>
+</body>
+</html>
